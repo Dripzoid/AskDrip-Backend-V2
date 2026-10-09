@@ -1,61 +1,37 @@
-import requests
-import traceback
+import logging
+import httpx
 
+from app.core.config import settings
 from app.services.guard_service import (
     validate_fashion_prompt
 )
-
 from app.services.greeting_service import (
     is_greeting,
     get_greeting_response
 )
 
-
-LLAMA_SERVER_URL = (
-    "http://140.245.255.87:8080/completion"
-)
+logger = logging.getLogger(__name__)
 
 
-def generate_ai_response(
+async def generate_ai_response(
     prompt: str
 ) -> str:
-
-    original_prompt = (
-        prompt.strip()
-    )
-
-    print(
-        f"INPUT PROMPT => [{original_prompt}]"
-    )
+    """
+    Generate an AI response using the AWS-hosted OpenAI-compatible
+    chat completions endpoint (llama.cpp server).
+    """
+    original_prompt = prompt.strip()
 
     # =========================
     # GREETING HANDLER
     # =========================
-
-    if is_greeting(
-        original_prompt
-    ):
-
-        print(
-            "GREETING DETECTED"
-        )
-
-        return (
-            get_greeting_response()
-        )
+    if is_greeting(original_prompt):
+        return get_greeting_response()
 
     # =========================
     # DOMAIN GUARD
     # =========================
-
-    if not validate_fashion_prompt(
-        original_prompt
-    ):
-
-        print(
-            "DOMAIN GUARD TRIGGERED"
-        )
-
+    if not validate_fashion_prompt(original_prompt):
         return (
             "I specialize in fashion, "
             "streetwear, styling, outfits, "
@@ -65,121 +41,88 @@ def generate_ai_response(
         )
 
     # =========================
-    # CHAT TEMPLATE
+    # ENDPOINT & HEADERS
     # =========================
+    base_url = settings.AWS_AI_BASE_URL.rstrip("/")
+    url = f"{base_url}/v1/chat/completions"
 
-    final_prompt = f"""
-<|im_start|>user
-{original_prompt}
-<|im_end|>
+    headers = {
+        "Content-Type": "application/json"
+    }
+    if settings.AWS_AI_API_KEY:
+        headers["Authorization"] = f"Bearer {settings.AWS_AI_API_KEY}"
 
-<|im_start|>assistant
-""".strip()
-
-    print(
-        "\nFINAL PROMPT:\n"
-    )
-
-    print(
-        final_prompt
-    )
-
+    # =========================
+    # OPENAI-COMPATIBLE PAYLOAD
+    # =========================
     payload = {
-    "prompt": final_prompt,
-    "n_predict": 64,
-    "temperature": 0.1,
-    "top_p": 0.9,
-    "repeat_penalty": 1.15,
-    "stop": ["<|im_end|>"]
+        "model": settings.AWS_AI_MODEL_NAME,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are AskDrip, the official AI fashion assistant of Dripzoid."
+            },
+            {
+                "role": "user",
+                "content": original_prompt
+            }
+        ],
+        "temperature": settings.TEMPERATURE,
+        "max_tokens": settings.MAX_NEW_TOKENS,
+        "top_p": settings.TOP_P
     }
 
+    timeout_config = httpx.Timeout(
+        timeout=settings.AWS_AI_TIMEOUT,
+        connect=10.0
+    )
+
     try:
-
-        response = requests.post(
-            LLAMA_SERVER_URL,
-            json=payload,
-            timeout=60
-        )
-
-        response.raise_for_status()
-
-        print(
-            "RAW RESPONSE:",
-            response.text
-        )
-
-        data = (
-            response.json()
-        )
-
-        generated_text = (
-            data.get(
-                "content",
-                ""
+        async with httpx.AsyncClient(timeout=timeout_config) as client:
+            response = await client.post(
+                url,
+                json=payload,
+                headers=headers
             )
-            .replace(
-                "<|im_start|>",
-                ""
-            )
-            .replace(
-                "<|im_end|>",
-                ""
-            )
-            .replace(
-                "assistant",
-                ""
-            )
-            .strip()
-        )
+            response.raise_for_status()
+            data = response.json()
 
         # =========================
-        # CLEANUP
+        # PARSE RESPONSE
         # =========================
+        choices = data.get("choices", [])
+        if not choices or not isinstance(choices, list):
+            logger.warning("AWS AI response missing choices field")
+            return "Sorry, I couldn't generate a fashion recommendation."
 
-        generated_text = (
-            generated_text
-            .replace(
-                "Question:",
-                ""
-            )
-            .replace(
-                "Answer:",
-                ""
-            )
-            .replace(
-                "Response:",
-                ""
-            )
-            .strip()
-        )
+        first_choice = choices[0]
+        if not isinstance(first_choice, dict):
+            logger.warning("Malformed choice item in AWS AI response")
+            return "Sorry, I couldn't generate a fashion recommendation."
 
-        # =========================
-        # FALLBACK
-        # =========================
+        message_obj = first_choice.get("message", {})
+        generated_text = message_obj.get("content", "")
 
-        if not generated_text:
+        if not isinstance(generated_text, str) or not generated_text.strip():
+            logger.warning("Empty content in AWS AI response")
+            return "Sorry, I couldn't generate a fashion recommendation."
 
-            print(
-                "EMPTY RESPONSE"
-            )
+        return generated_text.strip()
 
-            return (
-                "Sorry, I couldn't generate "
-                "a fashion recommendation."
-            )
+    except httpx.TimeoutException:
+        logger.error("AWS AI inference request timed out after %s seconds", settings.AWS_AI_TIMEOUT)
+        return "Sorry, AskDrip AI is currently experiencing high latency. Please try again."
 
-        return (
-            generated_text
-        )
+    except httpx.HTTPStatusError as e:
+        status_code = e.response.status_code if e.response is not None else "Unknown"
+        logger.error("AWS AI inference returned HTTP error status: %s", status_code)
+        return "Sorry, AskDrip AI is currently unavailable. Please try again."
+
+    except httpx.RequestError as e:
+        logger.error("AWS AI connection error: %s", type(e).__name__)
+        return "Sorry, AskDrip AI is currently unavailable. Please try again."
 
     except Exception as e:
+        logger.error("Unexpected error during AI inference: %s", type(e).__name__)
+        return "Sorry, AskDrip AI is currently unavailable. Please try again."
 
-
-
-        print("LLAMA ERROR")
-        traceback.print_exc()
-
-        return (
-            "Sorry, AskDrip AI is currently "
-            "unavailable. Please try again."
-        )
