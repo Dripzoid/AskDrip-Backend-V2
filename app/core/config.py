@@ -1,3 +1,4 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -52,6 +53,22 @@ class Settings(BaseSettings):
         env_file=".env",
         extra="ignore"
     )
+
+    @model_validator(mode="after")
+    def validate_environment_settings(self):
+        if self.ENVIRONMENT in ("production", "staging"):
+            if self.SECRET_KEY == "default-secret-key-change-in-production":
+                raise ValueError(
+                    f"Insecure default SECRET_KEY detected in '{self.ENVIRONMENT}' environment. "
+                    "A secure, unique SECRET_KEY must be configured."
+                )
+        if self.AWS_AI_TIMEOUT <= 0:
+            raise ValueError("AWS_AI_TIMEOUT must be a positive number.")
+        if not (0.0 <= self.TEMPERATURE <= 2.0):
+            raise ValueError("TEMPERATURE must be between 0.0 and 2.0.")
+        if self.MAX_NEW_TOKENS <= 0:
+            raise ValueError("MAX_NEW_TOKENS must be a positive integer.")
+        return self
 
 
 settings = Settings()

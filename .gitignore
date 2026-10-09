@@ -5,6 +5,7 @@
 
 # Python
 __pycache__/
+*.py[cod]
 *.pyc
 *.pyo
 *.pyd
@@ -17,6 +18,11 @@ venv/
 # IDE
 .vscode/
 .idea/
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Logs
 *.log
