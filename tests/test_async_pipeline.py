@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
 import httpx
 
+from app.core.config import settings
 from app.schemas.chat import ChatRequest
 from app.schemas.common import PromptRequest
 from app.services.ai_service import generate_ai_response
@@ -14,6 +15,7 @@ from app.api.v1.routes.chat import chat
 from app.api.v1.routes.outfit import outfit
 from app.api.v1.routes.color import color_match
 from app.api.v1.routes.recommendation import recommendation
+from app.api.v1.routes.health import health_check
 
 
 class TestAIService(unittest.IsolatedAsyncioTestCase):
@@ -57,14 +59,67 @@ class TestAIService(unittest.IsolatedAsyncioTestCase):
             res = await generate_ai_response("recommend a casual outfit")
             self.assertEqual(res, "A white oversized t-shirt pairs great with black cargos and sneakers.")
             
-            # Verify request payload
+            # Verify request payload & endpoint
             mock_post.assert_called_once()
-            call_kwargs = mock_post.call_args.kwargs
+            call_args, call_kwargs = mock_post.call_args
+            self.assertTrue(call_args[0].endswith("/v1/chat/completions"))
             self.assertIn("json", call_kwargs)
             self.assertEqual(call_kwargs["json"]["model"], "local-model")
             self.assertEqual(len(call_kwargs["json"]["messages"]), 2)
             self.assertEqual(call_kwargs["json"]["messages"][0]["role"], "system")
             self.assertEqual(call_kwargs["json"]["messages"][1]["role"], "user")
+
+    @patch("app.services.ai_service.validate_fashion_prompt", return_value=True)
+    async def test_bearer_auth_header_when_api_key_configured(self, mock_guard):
+        mock_response_data = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "Great look."
+                    }
+                }
+            ]
+        }
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = mock_response_data
+        mock_resp.raise_for_status = MagicMock()
+
+        with patch.object(settings, "AWS_AI_API_KEY", "test-secret-key"):
+            with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+                mock_post.return_value = mock_resp
+
+                res = await generate_ai_response("Recommend a stylish streetwear outfit for college")
+                self.assertEqual(res, "Great look.")
+                headers = mock_post.call_args.kwargs["headers"]
+                self.assertEqual(headers["Authorization"], "Bearer test-secret-key")
+
+    @patch("app.services.ai_service.validate_fashion_prompt", return_value=True)
+    async def test_bearer_auth_header_absent_when_none(self, mock_guard):
+        mock_response_data = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "Great look."
+                    }
+                }
+            ]
+        }
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = mock_response_data
+        mock_resp.raise_for_status = MagicMock()
+
+        with patch.object(settings, "AWS_AI_API_KEY", None):
+            with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+                mock_post.return_value = mock_resp
+
+                res = await generate_ai_response("Recommend a stylish streetwear outfit for college")
+                self.assertEqual(res, "Great look.")
+                headers = mock_post.call_args.kwargs["headers"]
+                self.assertNotIn("Authorization", headers)
 
     @patch("app.services.ai_service.validate_fashion_prompt", return_value=True)
     async def test_aws_ai_timeout_fallback(self, mock_guard):
@@ -75,12 +130,31 @@ class TestAIService(unittest.IsolatedAsyncioTestCase):
             self.assertIn("high latency", res)
 
     @patch("app.services.ai_service.validate_fashion_prompt", return_value=True)
-    async def test_aws_ai_http_error_fallback(self, mock_guard):
+    async def test_aws_ai_http_500_error_fallback(self, mock_guard):
         mock_resp = MagicMock()
-        mock_resp.status_code = 502
+        mock_resp.status_code = 500
 
         with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
-            mock_post.side_effect = httpx.HTTPStatusError("Bad Gateway", request=MagicMock(), response=mock_resp)
+            mock_post.side_effect = httpx.HTTPStatusError("Internal Server Error", request=MagicMock(), response=mock_resp)
+
+            res = await generate_ai_response("recommend a streetwear outfit")
+            self.assertIn("currently unavailable", res)
+
+    @patch("app.services.ai_service.validate_fashion_prompt", return_value=True)
+    async def test_aws_ai_http_401_error_fallback(self, mock_guard):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 401
+
+        with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+            mock_post.side_effect = httpx.HTTPStatusError("Unauthorized", request=MagicMock(), response=mock_resp)
+
+            res = await generate_ai_response("recommend a streetwear outfit")
+            self.assertIn("currently unavailable", res)
+
+    @patch("app.services.ai_service.validate_fashion_prompt", return_value=True)
+    async def test_aws_ai_connection_error_fallback(self, mock_guard):
+        with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+            mock_post.side_effect = httpx.ConnectError("Connection refused")
 
             res = await generate_ai_response("recommend a streetwear outfit")
             self.assertIn("currently unavailable", res)
@@ -152,7 +226,7 @@ class TestRouteHandlers(unittest.IsolatedAsyncioTestCase):
 
     @patch("app.api.v1.routes.chat.save_message", new_callable=AsyncMock)
     @patch("app.api.v1.routes.chat.generate_chat_response", new_callable=AsyncMock)
-    async def test_chat_route(self, mock_gen, mock_save):
+    async def test_chat_route_success(self, mock_gen, mock_save):
         mock_gen.return_value = {"response": "Test chat answer", "products": []}
 
         req = ChatRequest(userId="user123", conversationId="conv123", prompt="Casual outfit")
@@ -164,9 +238,21 @@ class TestRouteHandlers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp["data"]["conversationId"], "conv123")
         self.assertEqual(mock_save.call_count, 2)  # user + assistant
 
+    @patch("app.api.v1.routes.chat.save_message", new_callable=AsyncMock)
+    @patch("app.api.v1.routes.chat.generate_chat_response", new_callable=AsyncMock)
+    async def test_chat_route_error_handling(self, mock_gen, mock_save):
+        mock_gen.side_effect = RuntimeError("Generation failed")
+
+        req = ChatRequest(userId="user123", conversationId="conv123", prompt="Casual outfit")
+        resp = await chat(req)
+
+        self.assertFalse(resp["success"])
+        self.assertEqual(resp["route"], "/api/v1/chat/")
+        self.assertIn("Generation failed", resp["message"])
+
     @patch("app.api.v1.routes.outfit.save_message", new_callable=AsyncMock)
     @patch("app.api.v1.routes.outfit.generate_outfit_response", new_callable=AsyncMock)
-    async def test_outfit_route(self, mock_gen, mock_save):
+    async def test_outfit_route_success(self, mock_gen, mock_save):
         mock_gen.return_value = {"response": "Test outfit answer", "products": []}
 
         req = PromptRequest(userId="user123", conversationId="conv123", prompt="Party fit")
@@ -179,7 +265,7 @@ class TestRouteHandlers(unittest.IsolatedAsyncioTestCase):
 
     @patch("app.api.v1.routes.color.save_message", new_callable=AsyncMock)
     @patch("app.api.v1.routes.color.generate_color_match_response", new_callable=AsyncMock)
-    async def test_color_match_route(self, mock_gen, mock_save):
+    async def test_color_match_route_success(self, mock_gen, mock_save):
         mock_gen.return_value = {"response": "Test color match answer", "products": []}
 
         req = PromptRequest(userId="user123", conversationId="conv123", prompt="What goes with green?")
@@ -192,7 +278,7 @@ class TestRouteHandlers(unittest.IsolatedAsyncioTestCase):
 
     @patch("app.api.v1.routes.recommendation.save_message", new_callable=AsyncMock)
     @patch("app.api.v1.routes.recommendation.generate_recommendation_response", new_callable=AsyncMock)
-    async def test_recommendation_route(self, mock_gen, mock_save):
+    async def test_recommendation_route_success(self, mock_gen, mock_save):
         mock_gen.return_value = {"response": "Test recommendation answer", "products": []}
 
         req = PromptRequest(userId="user123", conversationId="conv123", prompt="Recommend winter jackets")
@@ -202,6 +288,12 @@ class TestRouteHandlers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resp["route"], "/api/v1/recommendation/")
         self.assertEqual(resp["data"]["response"], "Test recommendation answer")
         self.assertEqual(mock_save.call_count, 2)
+
+    def test_health_route(self):
+        resp = health_check()
+        self.assertTrue(resp["success"])
+        self.assertEqual(resp["route"], "/api/v1/health/")
+        self.assertEqual(resp["data"]["status"], "healthy")
 
 
 if __name__ == "__main__":
