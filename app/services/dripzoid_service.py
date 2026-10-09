@@ -1,16 +1,13 @@
-import os
 import httpx
 
-DRIPZOID_API_URL = os.getenv(
-    "DRIPZOID_API_URL"
-)
-
-DRIPZOID_INTERNAL_KEY = os.getenv(
-    "DRIPZOID_INTERNAL_KEY"
-)
+from app.core.config import settings
 
 
 class DripzoidService:
+
+    @staticmethod
+    def _base_url() -> str:
+        return (settings.DRIPZOID_API_URL or "").rstrip("/")
 
     @staticmethod
     def _headers(
@@ -18,7 +15,7 @@ class DripzoidService:
     ):
         return {
             "X-Internal-Key":
-                DRIPZOID_INTERNAL_KEY,
+                settings.DRIPZOID_INTERNAL_KEY,
             "X-User-Id":
                 user_id
         }
@@ -32,7 +29,7 @@ class DripzoidService:
         async with httpx.AsyncClient() as client:
 
             response = await client.post(
-                f"{DRIPZOID_API_URL}/api/v1/askdrip/conversations",
+                f"{DripzoidService._base_url()}/api/v1/askdrip/conversations",
                 json={
                     "title": title
                 },
@@ -61,7 +58,7 @@ class DripzoidService:
         async with httpx.AsyncClient() as client:
 
             response = await client.post(
-                f"{DRIPZOID_API_URL}/api/v1/askdrip/messages",
+                f"{DripzoidService._base_url()}/api/v1/askdrip/messages",
                 json={
                     "conversationId":
                         conversation_id,
@@ -95,7 +92,7 @@ class DripzoidService:
         async with httpx.AsyncClient() as client:
 
             response = await client.get(
-                f"{DRIPZOID_API_URL}/api/v1/askdrip/conversations/{conversation_id}/messages",
+                f"{DripzoidService._base_url()}/api/v1/askdrip/conversations/{conversation_id}/messages",
                 headers=(
                     DripzoidService
                     ._headers(

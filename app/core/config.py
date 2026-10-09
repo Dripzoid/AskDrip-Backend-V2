@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     AWS_AI_TIMEOUT: float = 30.0
 
     # NODE BACKEND INTEGRATION
-    DRIPZOID_API_URL: str = "https://api.dripzoid.com"
+    DRIPZOID_API_URL: str = "https://drz.yuvatejasainadh.me"
     DRIPZOID_INTERNAL_KEY: str | None = None
 
     # DATABASE (Optional / Backend compatibility)

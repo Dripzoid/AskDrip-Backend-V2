@@ -1,16 +1,14 @@
 import requests
 
-BASE_URL = (
-    "https://api.dripzoid.com/api"
-)
+from app.core.config import settings
 
 
 def generate_embedding(
     text: str
 ):
-
+    base_url = (settings.DRIPZOID_API_URL or "").rstrip("/")
     response = requests.post(
-        f"{BASE_URL}/embed",
+        f"{base_url}/api/embed",
         json={
             "text": text
         },

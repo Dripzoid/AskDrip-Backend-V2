@@ -1,15 +1,14 @@
 import requests
 import numpy as np
 
+from app.core.config import settings
 from app.core.embedding_cache import cache
-
-BASE_URL = "https://api.dripzoid.com/api/vectors"
 
 
 def load_product_vectors():
-
+    base_url = (settings.DRIPZOID_API_URL or "").rstrip("/")
     response = requests.get(
-        f"{BASE_URL}/products",
+        f"{base_url}/api/vectors/products",
         timeout=120
     )
 

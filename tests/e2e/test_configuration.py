@@ -54,6 +54,13 @@ class TestConfigurationValidation(unittest.TestCase):
             Settings(MAX_NEW_TOKENS=0)
         self.assertIn("MAX_NEW_TOKENS must be a positive integer", str(ctx.exception))
 
+    def test_dripzoid_api_url_configuration(self):
+        settings = Settings(DRIPZOID_API_URL="https://drz.yuvatejasainadh.me")
+        self.assertEqual(settings.DRIPZOID_API_URL, "https://drz.yuvatejasainadh.me")
+
+        custom_settings = Settings(DRIPZOID_API_URL="https://custom-api.example.com")
+        self.assertEqual(custom_settings.DRIPZOID_API_URL, "https://custom-api.example.com")
+
 
 if __name__ == "__main__":
     unittest.main()
