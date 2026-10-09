@@ -9,15 +9,20 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
 
     # SECURITY
-    SECRET_KEY: str
+    SECRET_KEY: str = "default-secret-key-change-in-production"
 
-     # NODE BACKEND
-    DRIPZOID_API_URL: str = (
-        "https://api.dripzoid.com"
-    )
+    # AWS AI INFERENCE SERVICE
+    AWS_AI_BASE_URL: str = "https://ask-ai.yuvatejasainadh.me"
+    AWS_AI_API_KEY: str | None = None
+    AWS_AI_MODEL_NAME: str = "local-model"
+    AWS_AI_TIMEOUT: float = 30.0
 
-    # DATABASE
-    DATABASE_URL: str
+    # NODE BACKEND INTEGRATION
+    DRIPZOID_API_URL: str = "https://api.dripzoid.com"
+    DRIPZOID_INTERNAL_KEY: str | None = None
+
+    # DATABASE (Optional / Backend compatibility)
+    DATABASE_URL: str | None = None
 
     # AI MODEL
     MODEL_NAME: str = (
