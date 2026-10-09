@@ -52,7 +52,7 @@ async def recommendation(
         # =========================
 
         result = (
-            generate_recommendation_response(
+            await generate_recommendation_response(
                 data.prompt
             )
         )

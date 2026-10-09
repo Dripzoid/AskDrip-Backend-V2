@@ -56,7 +56,7 @@ async def chat(
         # =========================
 
         result = (
-            generate_chat_response(
+            await generate_chat_response(
                 data.prompt
             )
         )

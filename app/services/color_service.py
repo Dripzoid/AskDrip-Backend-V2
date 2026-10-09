@@ -15,7 +15,7 @@ from app.services.greeting_service import (
 )
 
 
-def generate_color_match_response(
+async def generate_color_match_response(
     prompt: str
 ):
 
@@ -81,7 +81,7 @@ Answer:
     # ASSISTANT ORCHESTRATION
     # ====================================
 
-    return generate_assistant_response(
+    return await generate_assistant_response(
         user_prompt=prompt,
         enhanced_prompt=enhanced_prompt
     )

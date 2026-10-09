@@ -271,7 +271,7 @@ def search_products_from_keywords(keywords, limit: int = 10):
     return final_products
 
 
-def generate_assistant_response(
+async def generate_assistant_response(
     user_prompt: str,
     enhanced_prompt: str | None = None,
     limit: int = 15
@@ -308,7 +308,7 @@ def generate_assistant_response(
     # AI RESPONSE
     # =========================
 
-    ai_response = generate_ai_response(prompt_for_ai)
+    ai_response = await generate_ai_response(prompt_for_ai)
     ai_response = ai_response.lstrip(": ").strip()
 
     # =========================
@@ -365,3 +365,4 @@ def generate_assistant_response(
         "response": ai_response,
         "products": products
     }
+

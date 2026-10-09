@@ -53,7 +53,7 @@ async def color_match(
         # =========================
 
         result = (
-            generate_color_match_response(
+            await generate_color_match_response(
                 data.prompt
             )
         )

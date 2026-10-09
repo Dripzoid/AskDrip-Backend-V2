@@ -51,7 +51,7 @@ async def outfit(
         # =========================
 
         result = (
-            generate_outfit_response(
+            await generate_outfit_response(
                 data.prompt
             )
         )

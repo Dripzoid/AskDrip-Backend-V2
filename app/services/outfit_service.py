@@ -16,7 +16,7 @@ from app.services.assistant_service import (
 )
 
 
-def generate_outfit_response(
+async def generate_outfit_response(
     prompt: str
 ):
 
@@ -81,7 +81,7 @@ Outfit Recommendation:
     # ASSISTANT ORCHESTRATION
     # ====================================
 
-    return generate_assistant_response(
+    return await generate_assistant_response(
         user_prompt=prompt,
         enhanced_prompt=enhanced_prompt
     )
