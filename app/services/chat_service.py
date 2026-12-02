@@ -1,71 +1,14 @@
-from app.services.rag_service import (
-    retrieve_context
-)
-
-from app.services.guard_service import (
-    validate_fashion_prompt
-)
-
-from app.services.greeting_service import (
-    is_greeting,
-    get_greeting_response
-)
-
 from app.services.assistant_service import (
-    generate_assistant_response
+    generate_assistant_response,
+    run_fashion_feature_pipeline,
 )
+from app.services.greeting_service import get_greeting_response, is_greeting  # noqa: F401
+from app.services.guard_service import validate_fashion_prompt
+from app.services.rag_service import retrieve_context
 
 
-async def generate_chat_response(
-    prompt: str
-):
-
-    # ====================================
-    # GREETING HANDLER
-    # ====================================
-
-    if is_greeting(prompt):
-        return {
-            "response":
-                get_greeting_response(),
-
-            "products": []
-        }
-
-    # ====================================
-    # DOMAIN GUARD
-    # ====================================
-
-    if not validate_fashion_prompt(
-        prompt
-    ):
-        return {
-            "response":
-                (
-                    "I focus mainly on fashion, "
-                    "streetwear, styling, outfits, "
-                    "and Dripzoid products."
-                ),
-
-            "products": []
-        }
-
-    # ====================================
-    # RETRIEVE RELEVANT FASHION CONTEXT
-    # ====================================
-
-    retrieved_context = (
-        retrieve_context(
-            query=prompt,
-            route="/chat"
-        )
-    )
-
-    # ====================================
-    # CHAT PROMPT
-    # ====================================
-
-    enhanced_prompt = f"""
+def _build_chat_prompt(prompt: str, retrieved_context: str) -> str:
+    return f"""
 You are AskDrip, a fashion assistant.
 
 Relevant Fashion Knowledge:
@@ -77,7 +20,6 @@ User Question:
 Answer the user's question using the relevant fashion knowledge above.
 
 Guidelines:
-
 - Focus on fashion, styling, outfits, colors, trends, and clothing advice.
 - Use the fashion knowledge when relevant.
 - Keep responses concise and conversational.
@@ -87,11 +29,17 @@ Guidelines:
 Answer:
 """.strip()
 
-    # ====================================
-    # ASSISTANT ORCHESTRATION
-    # ====================================
 
-    return await generate_assistant_response(
-        user_prompt=prompt,
-        enhanced_prompt=enhanced_prompt
+async def generate_chat_response(prompt: str):
+    return await run_fashion_feature_pipeline(
+        prompt=prompt,
+        kb_route="/chat",
+        prompt_builder=_build_chat_prompt,
+        guard_fn=validate_fashion_prompt,
+        rag_fn=retrieve_context,
+        assistant_fn=generate_assistant_response,
+        rejection_message=(
+            "I focus mainly on fashion, streetwear, styling, outfits, "
+            "and Dripzoid products."
+        ),
     )

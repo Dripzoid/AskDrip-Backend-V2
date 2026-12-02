@@ -1,114 +1,28 @@
-from time import time
+from fastapi import APIRouter, Depends
 
-from fastapi import APIRouter
-
-from app.schemas.chat import (
-    ChatRequest
-)
-
-from app.services.chat_service import (
-    generate_chat_response
-)
-
-from app.services.message_service import (
-    save_message
-)
-
-from app.utils.response import (
-    success_response,
-    error_response
-)
-
+from app.api.v1.routes._shared import execute_v1_prompt_route
+from app.core.auth import AuthenticatedCustomer, get_optional_customer
+from app.core.rate_limit import enforce_rate_limit
+from app.schemas.chat import ChatRequest
+from app.services.chat_service import generate_chat_response
+from app.services.message_service import save_message
 
 router = APIRouter(
     prefix="/chat",
-    tags=["Chat"]
+    tags=["Chat"],
 )
 
 
-
-
-@router.post("")
+@router.post("", dependencies=[Depends(enforce_rate_limit)])
 async def chat(
-    data: ChatRequest
+    data: ChatRequest,
+    customer: AuthenticatedCustomer | None = Depends(get_optional_customer),
 ):
-    # =========================
-    # START RESPONSE TIMER
-    # =========================
-
-    start_time = time()
-
-    try:
-
-        # =========================
-        # SAVE USER MESSAGE
-        # =========================
-
-        await save_message(
-            user_id=data.userId,
-            conversation_id=data.conversationId,
-            role="user",
-            content=data.prompt
-        )
-
-        # =========================
-        # GENERATE CHAT RESPONSE
-        # =========================
-
-        result = (
-            await generate_chat_response(
-                data.prompt
-            )
-        )
-
-        # =========================
-        # SAVE ASSISTANT MESSAGE
-        # =========================
-
-        await save_message(
-            user_id=data.userId,
-            conversation_id=data.conversationId,
-            role="assistant",
-            content=result["response"]
-        )
-
-        # =========================
-        # SUCCESS RESPONSE
-        # =========================
-
-        return success_response(
-            message=
-                "Response generated successfully",
-
-            route=
-                "/api/v1/chat/",
-
-            start_time=
-                start_time,
-
-            data={
-                "conversationId":
-                    data.conversationId,
-
-                "prompt":
-                    data.prompt,
-
-                "response":
-                    result["response"],
-
-                "products":
-                    result["products"]
-            }
-        )
-
-    except Exception as e:
-
-        print(
-            "CHAT ERROR:",
-            str(e)
-        )
-
-        return error_response(
-            message=str(e),
-            route="/api/v1/chat/"
-        )
+    return await execute_v1_prompt_route(
+        data=data,
+        customer=customer,
+        route_label="/api/v1/chat/",
+        success_message="Response generated successfully",
+        generator_fn=generate_chat_response,
+        save_fn=save_message,
+    )

@@ -2,6 +2,7 @@ services:
   - type: web
     name: askdrip-v1
     runtime: python
+    healthCheckPath: /api/v1/health
 
     buildCommand: |
       pip install -r requirements.txt
