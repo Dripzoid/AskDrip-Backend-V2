@@ -159,18 +159,22 @@ class TestV2AgentToolsAndOrchestrator(unittest.TestCase):
             add_to_cart_called = True
             return {"id": "cart-1", "created": True}
 
+        async def mock_get_cart(token):
+            return []
+
         with patch.object(dripzoid_client, "get_conversation_messages", side_effect=mock_get_messages):
             with patch.object(dripzoid_client, "save_message", side_effect=mock_save_message):
                 with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_product):
-                    with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_to_cart):
-                        with patch.object(groq_client, "chat_completions", side_effect=mock_groq):
-                            chat_res = run_coro(
-                                run_agent_chat(
-                                    prompt="Add 2 black oversized tees size M to my cart",
-                                    customer=self.customer,
-                                    conversation_id="conv-1",
+                    with patch.object(dripzoid_client, "get_cart", side_effect=mock_get_cart):
+                        with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_to_cart):
+                            with patch.object(groq_client, "chat_completions", side_effect=mock_groq):
+                                chat_res = run_coro(
+                                    run_agent_chat(
+                                        prompt="Add 2 black oversized tees size M to my cart",
+                                        customer=self.customer,
+                                        conversation_id="conv-1",
+                                    )
                                 )
-                            )
 
         # Must NOT have mutated cart during /chat
         self.assertFalse(add_to_cart_called)
@@ -190,14 +194,15 @@ class TestV2AgentToolsAndOrchestrator(unittest.TestCase):
             }
 
         with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_product_price_changed):
-            with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_to_cart):
-                with self.assertRaises(HTTPException) as ctx_price:
-                    run_coro(
-                        agent_confirm(
-                            AgentConfirmRequest(confirmation_id=cfm_id, conversation_id="conv-1"),
-                            customer=self.customer,
+            with patch.object(dripzoid_client, "get_cart", side_effect=mock_get_cart):
+                with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_to_cart):
+                    with self.assertRaises(HTTPException) as ctx_price:
+                        run_coro(
+                            agent_confirm(
+                                AgentConfirmRequest(confirmation_id=cfm_id, conversation_id="conv-1"),
+                                customer=self.customer,
+                            )
                         )
-                    )
         self.assertEqual(ctx_price.exception.status_code, 409)
         self.assertFalse(add_to_cart_called)
 
@@ -212,13 +217,14 @@ class TestV2AgentToolsAndOrchestrator(unittest.TestCase):
                 expected_price=999.0,
                 available_stock=4,
             )
-            with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_to_cart):
-                confirm_res = run_coro(
-                    agent_confirm(
-                        AgentConfirmRequest(confirmation_id=new_cfm.confirmation_id, conversation_id="conv-1"),
-                        customer=self.customer,
+            with patch.object(dripzoid_client, "get_cart", side_effect=mock_get_cart):
+                with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_to_cart):
+                    confirm_res = run_coro(
+                        agent_confirm(
+                            AgentConfirmRequest(confirmation_id=new_cfm.confirmation_id, conversation_id="conv-1"),
+                            customer=self.customer,
+                        )
                     )
-                )
         self.assertTrue(confirm_res.success)
         self.assertEqual(confirm_res.status, "executed")
         self.assertTrue(add_to_cart_called)

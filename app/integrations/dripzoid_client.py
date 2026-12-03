@@ -1,10 +1,12 @@
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
 
+from app.agent.metrics import current_metrics_ctx
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -62,6 +64,68 @@ class DripzoidUpstreamError(DripzoidClientError):
         super().__init__(message, status_code=status_code)
 
 
+def _scrub_order_items(raw_items: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_items, list):
+        return []
+    safe_items: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        options = item.get("options")
+        safe_options = None
+        if isinstance(options, dict):
+            safe_options = {
+                "color": options.get("color"),
+                "size": options.get("size"),
+            }
+        safe_items.append(
+            {
+                "id": item.get("id") or item.get("productId"),
+                "name": item.get("name"),
+                "quantity": item.get("quantity"),
+                "price": item.get("price"),
+                "image": item.get("image"),
+                "options": safe_options
+                or {
+                    "color": item.get("selectedColor"),
+                    "size": item.get("selectedSize"),
+                },
+            }
+        )
+    return safe_items
+
+
+def _scrub_tracking_events(raw_events: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_events, list):
+        return []
+    safe_events: list[dict[str, Any]] = []
+    for event in raw_events:
+        if not isinstance(event, dict):
+            continue
+        safe_events.append(
+            {
+                "status": event.get("status"),
+                "activity": event.get("activity"),
+                "location": event.get("location"),
+                "scanTimestamp": event.get("scanTimestamp") or event.get("scan_timestamp"),
+                "createdAt": event.get("createdAt"),
+            }
+        )
+    return safe_events
+
+
+def _extract_safe_payment_status(order: dict[str, Any]) -> str | None:
+    direct = order.get("paymentStatus")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()[:40]
+    details = order.get("paymentDetails")
+    if isinstance(details, dict):
+        nested = details.get("paymentStatus") or details.get("status")
+        if isinstance(nested, str) and nested.strip():
+            return nested.strip()[:40]
+    return None
+
+
 def _scrub_order_pii(order: dict[str, Any]) -> dict[str, Any]:
     """Remove sensitive payment credentials and raw street/phone PII before agent consumption."""
     if not isinstance(order, dict):
@@ -71,14 +135,14 @@ def _scrub_order_pii(order: dict[str, Any]) -> dict[str, Any]:
     safe_shipment = None
     if isinstance(shipment, dict):
         safe_shipment = {
-            "id": shipment.get("id"),
             "shipmentStatus": shipment.get("shipmentStatus"),
             "courierName": shipment.get("courierName"),
             "awbCode": shipment.get("awbCode"),
             "assignedAt": shipment.get("assignedAt"),
             "pickupScheduledAt": shipment.get("pickupScheduledAt"),
             "isReturn": shipment.get("isReturn"),
-            "trackingEvents": shipment.get("trackingEvents", []),
+            "hasShiprocketOrder": bool(shipment.get("shiprocketOrderId")),
+            "trackingEvents": _scrub_tracking_events(shipment.get("trackingEvents")),
         }
 
     shipping_addr = order.get("shippingAddress")
@@ -97,11 +161,12 @@ def _scrub_order_pii(order: dict[str, Any]) -> dict[str, Any]:
         "status": order.get("status"),
         "totalAmount": order.get("totalAmount"),
         "paymentMethod": order.get("paymentMethod"),
+        "paymentStatus": _extract_safe_payment_status(order),
         "deliveryDate": order.get("deliveryDate"),
         "createdAt": order.get("createdAt"),
         "updatedAt": order.get("updatedAt"),
         "destination": safe_destination,
-        "items": order.get("items", []),
+        "items": _scrub_order_items(order.get("items")),
         "shipment": safe_shipment,
     }
 
@@ -198,6 +263,11 @@ class DripzoidClient:
         max_attempts = 3 if idempotent else 1
 
         for attempt in range(1, max_attempts + 1):
+            attempt_t0 = time.perf_counter()
+            http_status: int | None = None
+            attempt_outcome = "error"
+            error_type: str | None = None
+            retry_delay_ms = 0.0
             try:
                 kwargs: dict[str, Any] = {
                     "headers": headers or {},
@@ -208,26 +278,66 @@ class DripzoidClient:
                     kwargs["timeout"] = httpx.Timeout(timeout=timeout_override, connect=5.0)
 
                 response = await client.request(method, url, **kwargs)
+                http_status = response.status_code
                 if response.status_code in (502, 503, 504) and attempt < max_attempts:
+                    attempt_outcome = "retry"
+                    delay_t0 = time.perf_counter()
                     await asyncio.sleep(0.2 * attempt)
+                    retry_delay_ms = round((time.perf_counter() - delay_t0) * 1000.0, 3)
                     continue
 
                 self._raise_for_status(response, context)
-                return response.json()
-            except DripzoidClientError:
+                try:
+                    parsed = response.json()
+                except Exception as exc:
+                    logger.error("Dripzoid %s returned non-JSON payload", context)
+                    raise DripzoidUpstreamError("Unexpected response from commerce service") from exc
+                attempt_outcome = "success"
+                return parsed
+            except DripzoidClientError as exc:
+                error_type = type(exc).__name__
                 raise
             except httpx.TimeoutException as exc:
                 logger.warning("Dripzoid %s timeout (attempt %s/%s)", context, attempt, max_attempts)
                 if attempt < max_attempts:
+                    attempt_outcome = "retry"
+                    error_type = type(exc).__name__
+                    delay_t0 = time.perf_counter()
                     await asyncio.sleep(0.2 * attempt)
+                    retry_delay_ms = round((time.perf_counter() - delay_t0) * 1000.0, 3)
                     continue
+                error_type = "DripzoidTimeoutError"
                 raise DripzoidTimeoutError() from exc
             except httpx.RequestError as exc:
                 logger.warning("Dripzoid %s network error: %s", context, type(exc).__name__)
                 if attempt < max_attempts:
+                    attempt_outcome = "retry"
+                    error_type = type(exc).__name__
+                    delay_t0 = time.perf_counter()
                     await asyncio.sleep(0.2 * attempt)
+                    retry_delay_ms = round((time.perf_counter() - delay_t0) * 1000.0, 3)
                     continue
+                error_type = "DripzoidUpstreamError"
                 raise DripzoidUpstreamError() from exc
+            except Exception as exc:
+                error_type = type(exc).__name__
+                raise
+            finally:
+                metrics = current_metrics_ctx.get()
+                if metrics is not None:
+                    attempt_elapsed_ms = round((time.perf_counter() - attempt_t0) * 1000.0, 3)
+                    attempt_duration_ms = round(max(0.0, attempt_elapsed_ms - retry_delay_ms), 3)
+                    metrics.record_dripzoid_attempt(
+                        context=context,
+                        method=method,
+                        attempt=attempt,
+                        max_attempts=max_attempts,
+                        attempt_duration_ms=attempt_duration_ms,
+                        http_status=http_status,
+                        outcome=attempt_outcome,
+                        retry_delay_ms=retry_delay_ms,
+                        error_type=error_type,
+                    )
 
         raise DripzoidUpstreamError()
 
@@ -358,7 +468,9 @@ class DripzoidClient:
             headers=self._customer_headers(customer_token),
             idempotent=True,
         )
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise DripzoidUpstreamError("Unexpected cart response format from commerce service")
+        return data
 
     async def add_to_cart(
         self,
@@ -378,7 +490,7 @@ class DripzoidClient:
         if selected_color is not None:
             payload["selectedColor"] = selected_color
 
-        return await self._request(
+        data = await self._request(
             "POST",
             "/api/cart",
             context="add_to_cart",
@@ -386,6 +498,9 @@ class DripzoidClient:
             json_body=payload,
             idempotent=False,
         )
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected add-to-cart response format from commerce service")
+        return data
 
     async def update_cart_item(
         self,
@@ -395,7 +510,7 @@ class DripzoidClient:
         quantity: int,
     ) -> dict[str, Any]:
         safe_id = _validate_path_id(cart_id, "cart_id")
-        return await self._request(
+        data = await self._request(
             "PUT",
             f"/api/cart/{safe_id}",
             context="update_cart_item",
@@ -403,6 +518,9 @@ class DripzoidClient:
             json_body={"quantity": quantity},
             idempotent=False,
         )
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected update-cart response format from commerce service")
+        return data
 
     async def remove_cart_item(
         self,
@@ -411,13 +529,16 @@ class DripzoidClient:
         cart_id: str,
     ) -> dict[str, Any]:
         safe_id = _validate_path_id(cart_id, "cart_id")
-        return await self._request(
+        data = await self._request(
             "DELETE",
             f"/api/cart/{safe_id}",
             context="remove_cart_item",
             headers=self._customer_headers(customer_token),
             idempotent=False,
         )
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected remove-cart response format from commerce service")
+        return data
 
     # =====================================================
     # CUSTOMER JWT-PROTECTED WISHLIST ENDPOINTS
@@ -431,7 +552,9 @@ class DripzoidClient:
             headers=self._customer_headers(customer_token),
             idempotent=True,
         )
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise DripzoidUpstreamError("Unexpected wishlist response format from commerce service")
+        return data
 
     async def add_to_wishlist(
         self,
@@ -440,13 +563,16 @@ class DripzoidClient:
         product_id: str,
     ) -> dict[str, Any]:
         safe_id = _validate_path_id(product_id, "product_id")
-        return await self._request(
+        data = await self._request(
             "POST",
             f"/api/wishlist/{safe_id}",
             context="add_to_wishlist",
             headers=self._customer_headers(customer_token),
             idempotent=False,
         )
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected add-to-wishlist response format from commerce service")
+        return data
 
     async def remove_from_wishlist(
         self,
@@ -455,13 +581,16 @@ class DripzoidClient:
         product_id: str,
     ) -> dict[str, Any]:
         safe_id = _validate_path_id(product_id, "product_id")
-        return await self._request(
+        data = await self._request(
             "DELETE",
             f"/api/wishlist/{safe_id}",
             context="remove_from_wishlist",
             headers=self._customer_headers(customer_token),
             idempotent=False,
         )
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected remove-wishlist response format from commerce service")
+        return data
 
     # =====================================================
     # CUSTOMER JWT-PROTECTED ORDER ENDPOINTS
@@ -487,10 +616,17 @@ class DripzoidClient:
             params=params,
             idempotent=True,
         )
-        raw_orders = data.get("data", []) if isinstance(data, dict) else []
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected response format from commerce service")
+        raw_orders = data.get("data", [])
+        if raw_orders is None:
+            raw_orders = []
+        if not isinstance(raw_orders, list):
+            raise DripzoidUpstreamError("Unexpected orders list format from commerce service")
+        meta = data.get("meta")
         return {
-            "orders": [_scrub_order_pii(o) for o in raw_orders],
-            "meta": data.get("meta", {}) if isinstance(data, dict) else {},
+            "orders": [_scrub_order_pii(o) for o in raw_orders if isinstance(o, dict)],
+            "meta": meta if isinstance(meta, dict) else {},
         }
 
     async def get_order_by_id(
@@ -507,9 +643,13 @@ class DripzoidClient:
             headers=self._customer_headers(customer_token),
             idempotent=True,
         )
-        order = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(order, dict):
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected response format from commerce service")
+        order = data.get("data")
+        if order is None:
             raise DripzoidNotFoundError("Order not found")
+        if not isinstance(order, dict):
+            raise DripzoidUpstreamError("Unexpected order detail format from commerce service")
         return _scrub_order_pii(order)
 
     async def track_order(
@@ -526,7 +666,14 @@ class DripzoidClient:
             headers=self._customer_headers(customer_token),
             idempotent=True,
         )
-        return data.get("tracking", {}) if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise DripzoidUpstreamError("Unexpected tracking response format from commerce service")
+        tracking = data.get("tracking")
+        if tracking is None:
+            return {}
+        if not isinstance(tracking, dict):
+            raise DripzoidUpstreamError("Unexpected tracking payload format from commerce service")
+        return tracking
 
     # =====================================================
     # ASKDRIP CONVERSATION & MESSAGE PERSISTENCE

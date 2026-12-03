@@ -45,10 +45,42 @@ class AgentConfirmRequest(BaseModel):
     confirmation_id: str = Field(..., min_length=8, max_length=128)
     conversation_id: str = Field(..., min_length=1, max_length=128)
 
+    @field_validator("confirmation_id")
+    @classmethod
+    def validate_confirmation_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 8:
+            raise ValueError("Invalid confirmation_id.")
+        return cleaned
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_conversation_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("conversation_id cannot be blank.")
+        return cleaned
+
 
 class AgentCancelRequest(BaseModel):
     confirmation_id: str = Field(..., min_length=8, max_length=128)
     conversation_id: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("confirmation_id")
+    @classmethod
+    def validate_confirmation_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 8:
+            raise ValueError("Invalid confirmation_id.")
+        return cleaned
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_conversation_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("conversation_id cannot be blank.")
+        return cleaned
 
 
 class PendingConfirmationView(BaseModel):
@@ -163,6 +195,14 @@ class AddToCartArgs(BaseModel):
     def check_id(cls, value: str) -> str:
         return _validate_safe_id(value)
 
+    @field_validator("selected_size", "selected_color")
+    @classmethod
+    def normalize_optional_variant(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
 
 class UpdateCartArgs(BaseModel):
     cart_id: str = Field(..., min_length=1, max_length=128)
@@ -211,31 +251,42 @@ class GetOrderHistoryArgs(BaseModel):
     status: str | None = Field(default=None, max_length=40)
 
 
+def _validate_order_reference(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("Order identifier cannot be blank.")
+    if cleaned.lower() in {"latest", "latest_order", "most_recent", "recent"}:
+        return "latest"
+    return _validate_safe_id(cleaned)
+
+
 class GetOrderDetailsArgs(BaseModel):
-    order_id_or_number: str = Field(..., min_length=1, max_length=128)
+    order_id_or_number: str | None = Field(default=None, max_length=128)
 
     @field_validator("order_id_or_number")
     @classmethod
-    def check_id(cls, value: str) -> str:
-        return _validate_safe_id(value)
+    def check_id(cls, value: str | None) -> str | None:
+        return _validate_order_reference(value)
 
 
 class GetOrderStatusArgs(BaseModel):
-    order_id_or_number: str = Field(..., min_length=1, max_length=128)
+    order_id_or_number: str | None = Field(default=None, max_length=128)
 
     @field_validator("order_id_or_number")
     @classmethod
-    def check_id(cls, value: str) -> str:
-        return _validate_safe_id(value)
+    def check_id(cls, value: str | None) -> str | None:
+        return _validate_order_reference(value)
 
 
 class TrackOrderArgs(BaseModel):
-    order_id_or_number: str = Field(..., min_length=1, max_length=128)
+    order_id_or_number: str | None = Field(default=None, max_length=128)
 
     @field_validator("order_id_or_number")
     @classmethod
-    def check_id(cls, value: str) -> str:
-        return _validate_safe_id(value)
+    def check_id(cls, value: str | None) -> str | None:
+        return _validate_order_reference(value)
 
 
 class RequestCheckoutHandoffArgs(BaseModel):
