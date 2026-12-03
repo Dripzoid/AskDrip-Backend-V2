@@ -1,6 +1,9 @@
+import copy
 from dataclasses import dataclass, field
 import re
 from typing import Any
+
+from app.data_refining.context_builder import SelectedContextPayload, select_relevant_context
 
 # Sensitive keywords/patterns that must NEVER be stored in preference memory
 _SENSITIVE_PATTERNS = (
@@ -173,3 +176,258 @@ class CustomerMemoryStore:
 
 
 customer_memory = CustomerMemoryStore()
+
+
+@dataclass
+class ConversationItemContext:
+    """
+    Non-PII, session-scoped compact entity index for one authenticated (user_id, conversation_id).
+    Never stores raw upstream payloads, image arrays, semantic scores, addresses, or tracking histories.
+    """
+
+    recent_products: list[dict[str, Any]] = field(default_factory=list)
+    recent_cart_items: list[dict[str, Any]] = field(default_factory=list)
+    recent_wishlist_items: list[dict[str, Any]] = field(default_factory=list)
+    recent_orders: list[dict[str, Any]] = field(default_factory=list)
+    last_confirmation: dict[str, str] | None = None
+
+
+class ConversationItemContextStore:
+    """Strictly isolated per-(user_id, conversation_id) compact refined context store."""
+
+    def __init__(self, max_conversations: int = 500) -> None:
+        self._store: dict[tuple[str, str], ConversationItemContext] = {}
+        self._max_conversations = max_conversations
+
+    def clear_all(self) -> None:
+        self._store.clear()
+
+    def _get_or_create(self, user_id: str, conversation_id: str) -> ConversationItemContext:
+        key = (user_id, conversation_id)
+        if key not in self._store:
+            if len(self._store) >= self._max_conversations:
+                oldest_key = next(iter(self._store))
+                self._store.pop(oldest_key, None)
+            self._store[key] = ConversationItemContext()
+        return self._store[key]
+
+    def get_context_snapshot(self, user_id: str, conversation_id: str | None) -> dict[str, Any] | None:
+        if not user_id or not conversation_id:
+            return None
+        ctx = self._store.get((user_id, conversation_id))
+        if ctx is None:
+            return None
+        return copy.deepcopy({
+            "recent_products": ctx.recent_products,
+            "recent_cart_items": ctx.recent_cart_items,
+            "recent_wishlist_items": ctx.recent_wishlist_items,
+            "recent_orders": ctx.recent_orders,
+            "last_confirmation": ctx.last_confirmation,
+        })
+
+    def record_compact_context(self, user_id: str, conversation_id: str, compact_ctx: Any) -> None:
+        """Store compact refined context records produced by DRL `build_compact_context`."""
+        if not user_id or not conversation_id or compact_ctx is None:
+            return
+        category = getattr(compact_ctx, "category", None)
+        records = getattr(compact_ctx, "records", None)
+        if not isinstance(records, list):
+            return
+        if category == "products":
+            self.record_products(user_id, conversation_id, records)
+        elif category == "cart":
+            self.record_cart_items(user_id, conversation_id, records)
+        elif category == "wishlist":
+            self.record_wishlist_items(user_id, conversation_id, records)
+        elif category == "orders":
+            self.record_orders(user_id, conversation_id, records)
+
+    def record_products(self, user_id: str, conversation_id: str, products: list[dict[str, Any]]) -> None:
+        if not user_id or not conversation_id or not products:
+            return
+        ctx = self._get_or_create(user_id, conversation_id)
+        compact: list[dict[str, Any]] = []
+        for p in products[:6]:
+            if not isinstance(p, dict):
+                continue
+            pid = p.get("product_id") if p.get("product_id") is not None else p.get("id")
+            if not pid:
+                continue
+            entry: dict[str, Any] = {
+                "id": str(pid),
+                "name": str(p.get("name") or "")[:80],
+                "price": p.get("price"),
+                "sizes": [str(s) for s in (p.get("available_sizes") or p.get("sizes") or [])[:8]],
+                "colors": [str(c) for c in (p.get("available_colors") or p.get("colors") or [])[:6]],
+            }
+            if p.get("stock") is not None:
+                entry["stock"] = p.get("stock")
+            compact.append(entry)
+        if compact:
+            ctx.recent_products = compact
+
+    def record_cart_items(self, user_id: str, conversation_id: str, items: list[dict[str, Any]]) -> None:
+        if not user_id or not conversation_id:
+            return
+        ctx = self._get_or_create(user_id, conversation_id)
+        compact: list[dict[str, Any]] = []
+        for item in items[:10]:
+            if not isinstance(item, dict) or not item.get("cart_id"):
+                continue
+            compact.append({
+                "cart_id": str(item["cart_id"]),
+                "product_id": str(item.get("product_id") or ""),
+                "name": str(item.get("name") or "")[:80],
+                "size": item.get("size") if "size" in item else item.get("selectedSize"),
+                "color": item.get("color") if "color" in item else item.get("selectedColor"),
+                "quantity": item.get("quantity"),
+                "price": item.get("price"),
+            })
+        ctx.recent_cart_items = compact
+
+    def record_wishlist_items(self, user_id: str, conversation_id: str, items: list[dict[str, Any]]) -> None:
+        if not user_id or not conversation_id:
+            return
+        ctx = self._get_or_create(user_id, conversation_id)
+        compact: list[dict[str, Any]] = []
+        for item in items[:10]:
+            if not isinstance(item, dict) or not item.get("product_id"):
+                continue
+            compact.append({
+                "product_id": str(item["product_id"]),
+                "name": str(item.get("name") or "")[:80],
+                "price": item.get("price"),
+            })
+        ctx.recent_wishlist_items = compact
+
+    def record_orders(self, user_id: str, conversation_id: str, orders: list[dict[str, Any]]) -> None:
+        if not user_id or not conversation_id:
+            return
+        ctx = self._get_or_create(user_id, conversation_id)
+        compact: list[dict[str, Any]] = []
+        for order in orders[:6]:
+            if not isinstance(order, dict):
+                continue
+            oid = order.get("order_id") if order.get("order_id") is not None else order.get("id")
+            onum = order.get("order_number") if order.get("order_number") is not None else order.get("orderNumber")
+            if not oid and not onum:
+                continue
+            entry: dict[str, Any] = {}
+            if oid:
+                entry["order_id"] = str(oid)
+            if onum:
+                entry["order_number"] = str(onum)
+            for key in ("status", "shipment_status", "total_amount", "created_at", "courier_name", "tracking_number"):
+                if order.get(key) is not None:
+                    entry[key] = order[key]
+            compact.append(entry)
+        if compact:
+            ctx.recent_orders = compact
+
+    def record_confirmation_state(
+        self,
+        user_id: str,
+        conversation_id: str,
+        *,
+        tool_name: str,
+        status: str,
+        summary: str,
+    ) -> None:
+        if not user_id or not conversation_id:
+            return
+        ctx = self._get_or_create(user_id, conversation_id)
+        ctx.last_confirmation = {
+            "tool_name": tool_name,
+            "status": status,
+            "summary": summary[:140],
+        }
+
+    def select_prompt_context(
+        self,
+        user_id: str,
+        conversation_id: str | None,
+        *,
+        prompt: str,
+        max_estimated_tokens: int = 600,
+        model: str | None = None,
+    ) -> SelectedContextPayload:
+        if not user_id or not conversation_id:
+            return select_relevant_context(prompt=prompt, max_estimated_tokens=max_estimated_tokens, model=model)
+        ctx = self._store.get((user_id, conversation_id))
+        if ctx is None:
+            return select_relevant_context(prompt=prompt, max_estimated_tokens=max_estimated_tokens, model=model)
+        return select_relevant_context(
+            prompt=prompt,
+            recent_products=ctx.recent_products,
+            recent_cart_items=ctx.recent_cart_items,
+            recent_wishlist_items=ctx.recent_wishlist_items,
+            recent_orders=ctx.recent_orders,
+            last_confirmation=ctx.last_confirmation,
+            max_estimated_tokens=max_estimated_tokens,
+            model=model,
+        )
+
+    def format_prompt_context(
+        self,
+        user_id: str,
+        conversation_id: str | None,
+        *,
+        prompt: str | None = None,
+        max_estimated_tokens: int = 600,
+        model: str | None = None,
+    ) -> str:
+        if not user_id or not conversation_id:
+            return ""
+        ctx = self._store.get((user_id, conversation_id))
+        if ctx is None:
+            return ""
+
+        if prompt is not None:
+            return self.select_prompt_context(
+                user_id,
+                conversation_id,
+                prompt=prompt,
+                max_estimated_tokens=max_estimated_tokens,
+                model=model,
+            ).formatted_text
+
+        lines: list[str] = []
+        if ctx.recent_products:
+            prod_str = "; ".join(
+                f"#{idx}: id={p['id']}, name={p['name']}, price={p.get('price')}, sizes={p['sizes']}, colors={p['colors']}"
+                for idx, p in enumerate(ctx.recent_products, start=1)
+            )
+            lines.append(f"- Last shown products: {prod_str}")
+        if ctx.recent_cart_items:
+            cart_str = "; ".join(
+                f"#{idx}: cart_id={c['cart_id']}, product_id={c['product_id']}, name={c['name']}, "
+                f"size={c['size']}, color={c['color']}, qty={c['quantity']}"
+                for idx, c in enumerate(ctx.recent_cart_items, start=1)
+            )
+            lines.append(f"- Last viewed cart items: {cart_str}")
+        if ctx.recent_wishlist_items:
+            wl_str = "; ".join(
+                f"#{idx}: product_id={w['product_id']}, name={w['name']}"
+                for idx, w in enumerate(ctx.recent_wishlist_items, start=1)
+            )
+            lines.append(f"- Last viewed wishlist items: {wl_str}")
+        if ctx.recent_orders:
+            ord_str = "; ".join(
+                f"#{idx}: order_id={o.get('order_id')}, order_number={o.get('order_number')}, "
+                f"status={o.get('status')}, shipment={o.get('shipment_status')}, total={o.get('total_amount')}"
+                for idx, o in enumerate(ctx.recent_orders, start=1)
+            )
+            lines.append(f"- Last viewed orders: {ord_str}")
+        if ctx.last_confirmation:
+            lc = ctx.last_confirmation
+            lines.append(
+                f"- Latest confirmation state in this chat: tool={lc['tool_name']}, "
+                f"status={lc['status']} ({lc['summary']})"
+            )
+
+        if not lines:
+            return ""
+        return "Conversation Item Context (for reference resolution; revalidate live state before mutating):\n" + "\n".join(lines)
+
+
+conversation_item_context = ConversationItemContextStore()

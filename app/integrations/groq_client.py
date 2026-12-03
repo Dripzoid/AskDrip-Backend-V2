@@ -1,8 +1,10 @@
 import logging
+import time
 from typing import Any
 
 import httpx
 
+from app.agent.metrics import current_metrics_ctx, extract_safe_token_usage
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -80,63 +82,96 @@ class GroqClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> dict[str, Any]:
-        api_key = settings.GROQ_API_KEY
-        if not api_key:
-            raise GroqConfigError("GROQ_API_KEY is not configured")
-
-        payload: dict[str, Any] = {
-            "model": settings.GROQ_MODEL,
-            "messages": messages,
-            "temperature": settings.TEMPERATURE if temperature is None else temperature,
-            "max_tokens": max(settings.MAX_NEW_TOKENS, 512) if max_tokens is None else max_tokens,
-            "top_p": settings.TOP_P,
-        }
-        if tools:
-            payload["tools"] = tools
-            payload["tool_choice"] = tool_choice
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-
-        client = await self._get_client()
-        try:
-            response = await client.post(self._endpoint(), json=payload, headers=headers)
-        except httpx.TimeoutException as exc:
-            logger.error("Groq request timed out after %ss", settings.GROQ_TIMEOUT)
-            raise GroqTimeoutError() from exc
-        except httpx.RequestError as exc:
-            logger.error("Groq connection error: %s", type(exc).__name__)
-            raise GroqUpstreamError() from exc
-
-        if response.status_code == 429:
-            logger.warning("Groq rate limit exceeded (HTTP 429)")
-            raise GroqRateLimitError()
-        if response.status_code in (401, 403):
-            logger.error("Groq authentication rejected (HTTP %s)", response.status_code)
-            raise GroqConfigError("AI provider authentication failed")
-        if response.status_code >= 400:
-            logger.error("Groq returned HTTP %s", response.status_code)
-            raise GroqUpstreamError()
+        started_at = time.perf_counter()
+        http_status: int | None = None
+        outcome = "error"
+        error_type: str | None = None
+        token_usage: dict[str, int] | None = None
+        tool_names: list[str] | None = None
 
         try:
-            data = response.json()
+            api_key = settings.GROQ_API_KEY
+            if not api_key:
+                raise GroqConfigError("GROQ_API_KEY is not configured")
+
+            payload: dict[str, Any] = {
+                "model": settings.GROQ_MODEL,
+                "messages": messages,
+                "temperature": settings.TEMPERATURE if temperature is None else temperature,
+                "max_tokens": max(settings.MAX_NEW_TOKENS, 512) if max_tokens is None else max_tokens,
+                "top_p": settings.TOP_P,
+            }
+            if tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = tool_choice
+
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            }
+
+            client = await self._get_client()
+            try:
+                response = await client.post(self._endpoint(), json=payload, headers=headers)
+            except httpx.TimeoutException as exc:
+                logger.error("Groq request timed out after %ss", settings.GROQ_TIMEOUT)
+                raise GroqTimeoutError() from exc
+            except httpx.RequestError as exc:
+                logger.error("Groq connection error: %s", type(exc).__name__)
+                raise GroqUpstreamError() from exc
+
+            http_status = response.status_code
+
+            if response.status_code == 429:
+                logger.warning("Groq rate limit exceeded (HTTP 429)")
+                raise GroqRateLimitError()
+            if response.status_code in (401, 403):
+                logger.error("Groq authentication rejected (HTTP %s)", response.status_code)
+                raise GroqConfigError("AI provider authentication failed")
+            if response.status_code >= 400:
+                logger.error("Groq returned HTTP %s", response.status_code)
+                raise GroqUpstreamError()
+
+            try:
+                data = response.json()
+            except Exception as exc:
+                logger.error("Groq returned non-JSON payload")
+                raise GroqUpstreamError() from exc
+
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices:
+                logger.error("Groq response missing choices")
+                raise GroqUpstreamError()
+
+            first_choice = choices[0]
+            if not isinstance(first_choice, dict) or not isinstance(first_choice.get("message"), dict):
+                logger.error("Groq response malformed choice message")
+                raise GroqUpstreamError()
+
+            token_usage = extract_safe_token_usage(data)
+            raw_tool_calls = first_choice["message"].get("tool_calls")
+            if isinstance(raw_tool_calls, list) and raw_tool_calls:
+                tool_names = [
+                    str((tc.get("function") or {}).get("name") or "unknown")
+                    for tc in raw_tool_calls
+                    if isinstance(tc, dict)
+                ]
+            outcome = "success"
+            return data
         except Exception as exc:
-            logger.error("Groq returned non-JSON payload")
-            raise GroqUpstreamError() from exc
-
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices:
-            logger.error("Groq response missing choices")
-            raise GroqUpstreamError()
-
-        first_choice = choices[0]
-        if not isinstance(first_choice, dict) or not isinstance(first_choice.get("message"), dict):
-            logger.error("Groq response malformed choice message")
-            raise GroqUpstreamError()
-
-        return data
+            error_type = type(exc).__name__
+            raise
+        finally:
+            metrics = current_metrics_ctx.get()
+            if metrics is not None:
+                metrics.record_groq_call(
+                    duration_ms=round((time.perf_counter() - started_at) * 1000.0, 3),
+                    http_status=http_status,
+                    outcome=outcome,
+                    error_type=error_type,
+                    token_usage=token_usage,
+                    tool_names=tool_names,
+                )
 
 
 groq_client = GroqClient()
