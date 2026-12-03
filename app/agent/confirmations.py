@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -12,9 +13,15 @@ from app.schemas.agent import PendingConfirmationView
 class ConfirmationError(Exception):
     """Base error for confirmation lifecycle violations."""
 
-    def __init__(self, message: str, status_code: int = 400):
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 400,
+        error_code: str = "confirmation_error",
+    ):
         super().__init__(message)
         self.status_code = status_code
+        self.error_code = error_code
 
 
 @dataclass
@@ -92,7 +99,7 @@ class ConfirmationStore:
             conversation_id=conversation_id,
             tool_name=tool_name,
             action_summary=action_summary,
-            arguments=dict(arguments),
+            arguments=copy.deepcopy(arguments),
             args_hash=compute_args_hash(tool_name, arguments),
             expected_price=expected_price,
             available_stock=available_stock,
@@ -112,29 +119,61 @@ class ConfirmationStore:
         self._prune_expired()
         record = self._items.get(confirmation_id)
         if record is None:
-            raise ConfirmationError("Confirmation not found.", status_code=404)
+            raise ConfirmationError(
+                "Confirmation not found.",
+                status_code=404,
+                error_code="not_found",
+            )
 
         if record.user_id != user_id:
-            raise ConfirmationError("Forbidden: confirmation belongs to another customer.", status_code=403)
+            raise ConfirmationError(
+                "Forbidden: confirmation belongs to another customer.",
+                status_code=403,
+                error_code="forbidden",
+            )
 
         if record.conversation_id != conversation_id:
-            raise ConfirmationError("Confirmation does not match this conversation.", status_code=400)
+            raise ConfirmationError(
+                "Confirmation does not match this conversation.",
+                status_code=400,
+                error_code="conversation_mismatch",
+            )
 
         if record.args_hash != compute_args_hash(record.tool_name, record.arguments):
-            raise ConfirmationError("Confirmation payload integrity mismatch.", status_code=400)
+            raise ConfirmationError(
+                "Confirmation payload integrity mismatch.",
+                status_code=400,
+                error_code="integrity_mismatch",
+            )
 
         if record.status == "expired" or time.time() >= record.expires_at:
             record.status = "expired"
-            raise ConfirmationError("Confirmation has expired. Please request the action again.", status_code=410)
+            raise ConfirmationError(
+                "Confirmation has expired. Please request the action again.",
+                status_code=410,
+                error_code="expired",
+            )
 
         if record.status == "cancelled":
-            raise ConfirmationError("Confirmation was already cancelled.", status_code=409)
+            raise ConfirmationError(
+                "Confirmation was already cancelled.",
+                status_code=409,
+                error_code="already_cancelled",
+            )
 
         if record.status == "executed":
-            raise ConfirmationError("Confirmation was already executed (replay rejected).", status_code=409)
+            raise ConfirmationError(
+                "Confirmation was already executed (replay rejected).",
+                status_code=409,
+                error_code="already_executed",
+            )
 
         if record.status == "executing":
-            raise ConfirmationError("Confirmation is already being executed.", status_code=409)
+            raise ConfirmationError(
+                "Confirmation is already being executed.",
+                status_code=409,
+                error_code="in_progress",
+            )
 
         return record
 

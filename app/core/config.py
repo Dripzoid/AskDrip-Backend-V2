@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     AGENT_MAX_TOOL_ITERATIONS: int = 5
     AGENT_CONFIRMATION_TTL_SECONDS: int = 300
     MAX_CONVERSATION_HISTORY: int = 12
+    MAX_CONTEXT_TOKENS: int = 8192
+    RESERVED_COMPLETION_TOKENS: int = 512
+    MAX_HISTORY_TOKENS: int = 1600
+    MAX_ENTITY_CONTEXT_TOKENS: int = 600
+    MAX_TOOL_RESULT_TOKENS: int = 1400
 
     # DATABASE (Optional / Legacy compatibility)
     DATABASE_URL: str | None = None
@@ -111,6 +116,18 @@ class Settings(BaseSettings):
             raise ValueError("Rate limit settings must be positive integers.")
         if self.MAX_PROMPT_LENGTH <= 0:
             raise ValueError("MAX_PROMPT_LENGTH must be a positive integer.")
+        if (
+            self.MAX_CONTEXT_TOKENS <= 0
+            or self.RESERVED_COMPLETION_TOKENS <= 0
+            or self.RESERVED_COMPLETION_TOKENS >= self.MAX_CONTEXT_TOKENS
+        ):
+            raise ValueError("Context and completion token budgets must be positive with reserved < max context.")
+        if (
+            self.MAX_HISTORY_TOKENS <= 0
+            or self.MAX_ENTITY_CONTEXT_TOKENS <= 0
+            or self.MAX_TOOL_RESULT_TOKENS <= 0
+        ):
+            raise ValueError("History, entity context, and tool-result token budgets must be positive.")
         return self
 
     def effective_allowed_origins(self) -> list[str]:

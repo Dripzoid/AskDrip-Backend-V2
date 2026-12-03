@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import logging
+import re
 import uuid
 
 from dotenv import load_dotenv
@@ -24,6 +25,8 @@ from app.startup.load_embeddings import initialize_embeddings_async
 
 configure_logging()
 logger = logging.getLogger(__name__)
+
+_SAFE_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 @asynccontextmanager
@@ -53,14 +56,20 @@ app.add_middleware(
     allow_origins=settings.effective_allowed_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+    allow_headers=["Content-Type", "Authorization", "X-Requested-With", "Accept", "X-Request-ID"],
     max_age=86400,
 )
 
 
 @app.middleware("http")
 async def request_context_middleware(request: Request, call_next):
-    req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    raw_req_id = request.headers.get("x-request-id")
+    req_id = (
+        raw_req_id
+        if isinstance(raw_req_id, str) and _SAFE_REQUEST_ID_RE.fullmatch(raw_req_id)
+        else uuid.uuid4().hex[:12]
+    )
+    request.state.request_id = req_id
     token = request_id_ctx.set(req_id)
     try:
         response = await call_next(request)
@@ -72,13 +81,22 @@ async def request_context_middleware(request: Request, call_next):
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled error path=%s error=%s", request.url.path, type(exc).__name__)
+    req_id = getattr(request.state, "request_id", None)
+    token = request_id_ctx.set(req_id) if isinstance(req_id, str) and req_id else None
+    try:
+        logger.error("Unhandled error path=%s error=%s", request.url.path, type(exc).__name__)
+    finally:
+        if token is not None:
+            request_id_ctx.reset(token)
+
+    headers = {"X-Request-ID": req_id} if isinstance(req_id, str) and req_id else None
     return JSONResponse(
         status_code=500,
         content={
             "success": False,
             "message": "An unexpected internal error occurred.",
         },
+        headers=headers,
     )
 
 
