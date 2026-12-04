@@ -384,26 +384,32 @@ class TestPhase2EndToEndShoppingFlows(unittest.TestCase):
         async def mock_get_product(pid):
             return {"id": "prod-w1", "name": "Olive Cargo", "price": 1499}
 
+        async def mock_get_wishlist(token):
+            return []
+
         async def mock_add_wishlist(token, *, product_id):
             return {"message": "Added to wishlist", "id": "wl-1"}
 
         with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_product):
-            cfm = run_coro(
-                prepare_confirmation_request(
-                    tool_name="add_to_wishlist",
-                    validated_args=validate_tool_args("add_to_wishlist", {"product_id": "prod-w1"}),
-                    customer=self.customer,
-                    conversation_id="conv-wl",
+            with patch.object(dripzoid_client, "get_wishlist", side_effect=mock_get_wishlist):
+                cfm = run_coro(
+                    prepare_confirmation_request(
+                        tool_name="add_to_wishlist",
+                        validated_args=validate_tool_args("add_to_wishlist", {"product_id": "prod-w1"}),
+                        customer=self.customer,
+                        conversation_id="conv-wl",
+                    )
                 )
-            )
 
         claimed = confirmation_store.claim_for_execution(
             confirmation_id=cfm.confirmation_id,
             user_id=self.customer.user_id,
             conversation_id="conv-wl",
         )
-        with patch.object(dripzoid_client, "add_to_wishlist", side_effect=mock_add_wishlist):
-            outcome = run_coro(execute_confirmed_action(confirmation=claimed, customer=self.customer))
+        with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_product):
+            with patch.object(dripzoid_client, "get_wishlist", side_effect=mock_get_wishlist):
+                with patch.object(dripzoid_client, "add_to_wishlist", side_effect=mock_add_wishlist):
+                    outcome = run_coro(execute_confirmed_action(confirmation=claimed, customer=self.customer))
         self.assertEqual(outcome["result"]["id"], "wl-1")
 
     def test_flow_f_order_status_and_drip_number_resolution(self):
@@ -498,11 +504,15 @@ class TestPhase2EndToEndShoppingFlows(unittest.TestCase):
             {"choices": [{"message": {"role": "assistant", "content": "Please confirm adding Item p1 first."}}]},
         ])
 
+        async def mock_get_cart(token):
+            return []
+
         with patch.object(dripzoid_client, "get_conversation_messages", side_effect=mock_get_msgs):
             with patch.object(dripzoid_client, "save_message", side_effect=mock_save):
                 with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_prod):
-                    with patch.object(groq_client, "chat_completions", side_effect=lambda **kw: next(groq_multi)):
-                        res = run_coro(run_agent_chat(prompt="Add both", customer=self.customer, conversation_id="c1"))
+                    with patch.object(dripzoid_client, "get_cart", side_effect=mock_get_cart):
+                        with patch.object(groq_client, "chat_completions", side_effect=lambda **kw: next(groq_multi)):
+                            res = run_coro(run_agent_chat(prompt="Add both", customer=self.customer, conversation_id="c1"))
         self.assertIsNotNone(res.pending_confirmation)
         self.assertEqual(res.pending_confirmation.arguments["product_id"], "p1")
         self.assertEqual(res.tool_results[0].status, "confirmation_required")

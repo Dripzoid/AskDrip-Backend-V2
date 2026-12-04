@@ -113,6 +113,9 @@ class TestV2AgentASGI(unittest.IsolatedAsyncioTestCase):
         async def mock_add_cart(token, **kwargs):
             return {"id": "cart-asgi-1", "created": True}
 
+        async def mock_get_cart(token):
+            return []
+
         groq_turns = iter([
             {
                 "choices": [{
@@ -148,12 +151,13 @@ class TestV2AgentASGI(unittest.IsolatedAsyncioTestCase):
             with patch.object(dripzoid_client, "create_conversation", side_effect=mock_create_conv):
                 with patch.object(dripzoid_client, "save_message", side_effect=mock_save_msg):
                     with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_prod):
-                        with patch.object(groq_client, "chat_completions", side_effect=lambda **kw: next(groq_turns)):
-                            chat_resp = await self.client.post(
-                                "/api/v2/agent/chat",
-                                headers={"Authorization": f"Bearer {self.token}"},
-                                json={"prompt": "Add shirt-1 size M black to my cart"},
-                            )
+                        with patch.object(dripzoid_client, "get_cart", side_effect=mock_get_cart):
+                            with patch.object(groq_client, "chat_completions", side_effect=lambda **kw: next(groq_turns)):
+                                chat_resp = await self.client.post(
+                                    "/api/v2/agent/chat",
+                                    headers={"Authorization": f"Bearer {self.token}"},
+                                    json={"prompt": "Add shirt-1 size M black to my cart"},
+                                )
             self.assertEqual(chat_resp.status_code, 200)
             chat_body = chat_resp.json()
             self.assertTrue(chat_body["success"])
@@ -163,12 +167,13 @@ class TestV2AgentASGI(unittest.IsolatedAsyncioTestCase):
 
             # Confirm execution via HTTP POST /api/v2/agent/confirm
             with patch.object(dripzoid_client, "get_product_by_id", side_effect=mock_get_prod):
-                with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_cart):
-                    confirm_resp = await self.client.post(
-                        "/api/v2/agent/confirm",
-                        headers={"Authorization": f"Bearer {self.token}"},
-                        json={"confirmation_id": cfm_id, "conversation_id": "conv-asgi-1"},
-                    )
+                with patch.object(dripzoid_client, "get_cart", side_effect=mock_get_cart):
+                    with patch.object(dripzoid_client, "add_to_cart", side_effect=mock_add_cart):
+                        confirm_resp = await self.client.post(
+                            "/api/v2/agent/confirm",
+                            headers={"Authorization": f"Bearer {self.token}"},
+                            json={"confirmation_id": cfm_id, "conversation_id": "conv-asgi-1"},
+                        )
             self.assertEqual(confirm_resp.status_code, 200)
             self.assertEqual(confirm_resp.json()["status"], "executed")
 
