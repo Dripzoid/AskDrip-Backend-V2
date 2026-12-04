@@ -165,6 +165,9 @@ class TestV2Phase21ContextIsolation(unittest.TestCase):
             captured_groq.append(copy.deepcopy(kwargs["messages"]))
             return next(turns)
 
+        async def _allow_guard(**kwargs):
+            return type("GuardRes", (), {"allowed": True, "reason": "test", "layer": "test", "error": None})()
+
         with patch.object(dripzoid_client, "get_conversation_messages", side_effect=mock_get_msgs):
             with patch.object(dripzoid_client, "save_message", side_effect=mock_save_msg):
                 with patch.object(dripzoid_client, "search_products", side_effect=mock_search):
@@ -173,13 +176,14 @@ class TestV2Phase21ContextIsolation(unittest.TestCase):
                             with patch.object(dripzoid_client, "get_order_by_id", side_effect=mock_get_order):
                                 with patch.object(dripzoid_client, "track_order", side_effect=mock_track):
                                     with patch.object(groq_client, "chat_completions", side_effect=mock_groq):
-                                        res = run_coro(
-                                            run_agent_chat(
-                                                prompt="Check everything",
-                                                customer=self.customer,
-                                                conversation_id="conv-p21",
+                                        with patch("app.agent.orchestrator.evaluate_domain_guard", side_effect=_allow_guard):
+                                            res = run_coro(
+                                                run_agent_chat(
+                                                    prompt="Check everything",
+                                                    customer=self.customer,
+                                                    conversation_id="conv-p21",
+                                                )
                                             )
-                                        )
 
         # Path A: Frontend keeps full complete presentation payloads
         self.assertTrue(res.success)

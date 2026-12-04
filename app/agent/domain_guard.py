@@ -142,6 +142,11 @@ _FOLLOW_UP_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"add\s+(?:that|it|this|both)\b.*|track\s+it|cheaper\s+ones?|different\s+colou?r)\s*[?!.]*\s*$",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"\b(?:first|second|third|last|one|it|that|this|them|those|these|both|"
+        r"confirm|details?|more|cheaper|smaller|larger|another)\b",
+        re.IGNORECASE,
+    ),
 )
 
 
