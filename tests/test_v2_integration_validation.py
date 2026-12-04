@@ -477,7 +477,10 @@ class TestPhase2EndToEndShoppingFlows(unittest.TestCase):
 
         # Multiple mutations proposed in one Groq turn -> only first gets pending_confirmation, second blocked
         async def mock_get_msgs(token, *, conversation_id):
-            return []
+            return [
+                {"role": "user", "content": "Show me black hoodies"},
+                {"role": "assistant", "content": "Here are two black hoodies: Item p1 and Item p2."},
+            ]
 
         async def mock_save(**kwargs):
             return {"success": True}

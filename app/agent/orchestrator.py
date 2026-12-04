@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from app.agent.confirmations import ConfirmationError, PendingConfirmation
+from app.agent.domain_guard import OUT_OF_DOMAIN_RESPONSE, evaluate_domain_guard
 from app.agent.memory import conversation_item_context, customer_memory
 from app.agent.metrics import (
     RequestMetricsScope,
@@ -217,6 +218,57 @@ async def run_agent_chat(
                 response=greeting,
                 intent="greeting",
                 authenticated=authenticated,
+            )
+
+        # --------------------------------------------------------
+        # Strict Fashion & Commerce Domain Guardrail
+        # --------------------------------------------------------
+
+        guard_result = await evaluate_domain_guard(prompt=prompt, history=history)
+        if not guard_result.allowed:
+            if authenticated and customer and resolved_conv_id:
+                persist_t0 = time.perf_counter()
+                try:
+                    await dripzoid_client.save_message(
+                        user_id=customer.user_id,
+                        conversation_id=resolved_conv_id,
+                        role="user",
+                        content=prompt,
+                    )
+                    metrics.persisted_messages += 1
+
+                    await dripzoid_client.save_message(
+                        user_id=customer.user_id,
+                        conversation_id=resolved_conv_id,
+                        role="assistant",
+                        content=OUT_OF_DOMAIN_RESPONSE,
+                    )
+                    metrics.persisted_messages += 1
+                    metrics.persistence_outcome = "success"
+                except DripzoidClientError:
+                    metrics.persistence_outcome = "failure"
+                    logger.warning("Out-of-domain message persistence failed")
+                except Exception:
+                    metrics.persistence_outcome = "failure"
+                    raise
+                finally:
+                    metrics.persistence_ms = round(
+                        (time.perf_counter() - persist_t0) * 1000.0,
+                        3,
+                    )
+
+            metrics.outcome = "out_of_domain"
+            return AgentChatResponse(
+                success=True,
+                conversation_id=resolved_conv_id,
+                response=OUT_OF_DOMAIN_RESPONSE,
+                intent="out_of_domain",
+                authenticated=authenticated,
+                products=[],
+                tool_results=[],
+                pending_confirmation=None,
+                checkout_handoff_url=None,
+                error=None,
             )
 
         # Update isolated session preference memory for authenticated customers

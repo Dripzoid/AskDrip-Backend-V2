@@ -357,9 +357,15 @@ class TestV2PerformanceObservability(unittest.IsolatedAsyncioTestCase):
             },
         ])
 
+        async def _allow_guard(**kwargs):
+            return type("GuardRes", (), {"allowed": True, "reason": "test", "layer": "test", "error": None})()
+
         tok = request_id_ctx.set("req-san-e2e")
         try:
-            with patch.object(groq_client, "chat_completions", side_effect=lambda **kw: next(groq_turns)):
+            with (
+                patch("app.agent.orchestrator.evaluate_domain_guard", side_effect=_allow_guard),
+                patch.object(groq_client, "chat_completions", side_effect=lambda **kw: next(groq_turns)),
+            ):
                 res = await run_agent_chat(prompt="Test sanitization", customer=None)
         finally:
             request_id_ctx.reset(tok)
